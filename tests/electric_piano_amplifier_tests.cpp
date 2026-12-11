@@ -1077,6 +1077,52 @@ int main()
 			"electric piano power-stage rail headroom recovers after overload");
 	}
 
+	{
+		// Clipped random chords (a new note pair every 40 ms, clamped to the
+		// preamp's -12.3/+9.5 V swing at full Drive), then a 0.5 V tone. Without
+		// the junctions' minimum conductance this seed left the tone stage's
+		// Jacobian singular: every later solve failed and it stayed silent
+		// (-131 dB). With it, the tone stage recovers to its normal output.
+		std::uint32_t state = 41u * 2654435761u;
+		auto random = [&state](double low, double high)
+		{
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			return low + (high - low) * (state / 4294967296.0);
+		};
+		constexpr double pi = 3.14159265358979323846;
+		tfdsp::PetersonTonePreAmplifier tone;
+		tone.SetSampleRate(96000.0);
+		double first = 0.0, second = 0.0, peak = 0.0;
+		double firstPhase = 0.0, secondPhase = 0.0, energy = 0.0;
+		for (int i = 0; i < 240000; ++i)
+		{
+			if (i % 3840 == 0)
+			{
+				first = random(70.0, 500.0);
+				second = random(70.0, 500.0);
+				peak = random(5.0, 40.0);
+			}
+			firstPhase += first / 96000.0;
+			secondPhase += second / 96000.0;
+			const double input = i < 192000 ?
+				std::clamp(peak * (std::sin(2.0 * pi * firstPhase) +
+					0.7 * std::sin(2.0 * pi * secondPhase)), -12.3, 9.5) :
+				0.5 * std::sin(2.0 * pi * 220.0 * i / 96000.0);
+			const double output = tone.Step(input, 0.5, 0.5).voltage;
+			if (i >= 216000)
+				energy += output * output;
+		}
+		const double recoveredDb = 10.0 * std::log10(energy / 24000.0 + 1.0e-300);
+		if (!(std::abs(recoveredDb + 10.2) < 1.0 && tone.SolverFailures() < 100))
+			std::cerr << "electric piano tone stage after clipping " <<
+				recoveredDb << " dB, solver failures " <<
+				tone.SolverFailures() << '\n';
+		Check(std::abs(recoveredDb + 10.2) < 1.0 && tone.SolverFailures() < 100,
+			"electric piano tone stage recovers from heavy clipping");
+	}
+
 	if (failures == 0)
 		std::cout << "All electric-piano tests passed\n";
 	return failures == 0 ? 0 : 1;

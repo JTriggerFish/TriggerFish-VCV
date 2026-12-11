@@ -274,6 +274,32 @@ private:
 		return {value, argument < 40.0 ? value : 0.0};
 	}
 
+	// A minimum conductance across each junction, as SPICE's GMIN. With both
+	// junctions reverse-biased past -20 Vt, LimitedExp's slope is zero, so a
+	// node joined only through junctions (the tone stage's Q3 base) loses
+	// its last conductance: its Jacobian row is all zeros, every later solve
+	// fails and the circuit holds its state for good (silence). Clipped
+	// chords at full Drive reached it. 1e-12 S (1 pA per volt) is far below
+	// any audible effect.
+	static constexpr double JunctionMinimumConductance = 1.0e-12;
+	static void AddJunctionConductance(DeviceLinearization& device,
+		double collector, double base, double emitter)
+	{
+		constexpr double g = JunctionMinimumConductance;
+		const double baseEmitter = g * (base - emitter);
+		const double baseCollector = g * (base - collector);
+		device.current[0] -= baseCollector;
+		device.current[1] += baseEmitter + baseCollector;
+		device.current[2] -= baseEmitter;
+		device.derivative[0][0] += g;
+		device.derivative[0][1] -= g;
+		device.derivative[1][0] -= g;
+		device.derivative[1][1] += 2.0 * g;
+		device.derivative[1][2] -= g;
+		device.derivative[2][1] -= g;
+		device.derivative[2][2] += g;
+	}
+
 	static DeviceLinearization NpnLinearization(double collector, double base,
 		double emitter)
 	{
@@ -302,6 +328,7 @@ private:
 		for (int column = 0; column < 3; ++column)
 			result.derivative[1][column] = -result.derivative[0][column] -
 				result.derivative[2][column];
+		AddJunctionConductance(result, collector, base, emitter);
 		return result;
 	}
 
